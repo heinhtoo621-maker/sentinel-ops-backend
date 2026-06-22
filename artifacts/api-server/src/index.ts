@@ -1,25 +1,26 @@
 import app from "./app";
 import { logger } from "./lib/logger";
+import { config } from "./config";
+import { getRedisClient } from "./config/redis";
+import { startInspectionWorker, stopInspectionWorker } from "./workers/inspectionWorker";
 
-const rawPort = process.env["PORT"];
+const port = config.port;
 
-if (!rawPort) {
-  throw new Error(
-    "PORT environment variable is required but was not provided.",
-  );
-}
-
-const port = Number(rawPort);
-
-if (Number.isNaN(port) || port <= 0) {
-  throw new Error(`Invalid PORT value: "${rawPort}"`);
-}
-
-app.listen(port, (err) => {
-  if (err) {
-    logger.error({ err }, "Error listening on port");
-    process.exit(1);
-  }
-
+const server = app.listen(port, () => {
   logger.info({ port }, "Server listening");
+
+  getRedisClient();
+  startInspectionWorker();
 });
+
+async function shutdown(signal: string): Promise<void> {
+  logger.info({ signal }, "Shutdown signal received — closing server");
+  await stopInspectionWorker();
+  server.close(() => {
+    logger.info("HTTP server closed");
+    process.exit(0);
+  });
+}
+
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));

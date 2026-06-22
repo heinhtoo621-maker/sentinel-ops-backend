@@ -1,6 +1,8 @@
-import { randomUUID } from "crypto";
+import { db, inspectionsTable, type InspectionRow } from "@workspace/db";
+import { eq, and, desc } from "drizzle-orm";
 import { logger } from "../lib/logger";
 import { NotFoundError } from "../middlewares/errorHandler";
+import { dispatchInspectionAlert } from "../queues/inspectionQueue";
 import {
   type Inspection,
   type CreateInspectionInput,
@@ -13,117 +15,155 @@ import {
 const URGENT_SEVERITIES: ReadonlySet<Severity> = new Set(["high", "critical"]);
 const NON_DEFECT: DefectType = "none";
 
-const store = new Map<string, Inspection>();
-
-function isUrgentDefect(inspection: Pick<Inspection, "defectType" | "severity">): boolean {
+function isUrgentDefect(
+  data: Pick<Inspection, "defectType" | "severity">,
+): boolean {
   return (
-    inspection.defectType !== NON_DEFECT &&
-    URGENT_SEVERITIES.has(inspection.severity)
+    data.defectType !== NON_DEFECT && URGENT_SEVERITIES.has(data.severity)
   );
 }
 
-function emitUrgentAlert(inspection: Inspection): void {
-  logger.warn(
-    {
-      alert: "URGENT_DEFECT_DETECTED",
+function rowToInspection(row: InspectionRow): Inspection {
+  return {
+    id: row.id,
+    deviceId: row.deviceId,
+    surfaceType: row.surfaceType,
+    defectType: row.defectType,
+    severity: row.severity,
+    status: row.status,
+    timestamp: row.timestamp.toISOString(),
+  };
+}
+
+export async function createInspection(
+  input: CreateInspectionInput,
+): Promise<Inspection> {
+  const [row] = await db
+    .insert(inspectionsTable)
+    .values({
+      deviceId: input.deviceId,
+      surfaceType: input.surfaceType,
+      defectType: input.defectType,
+      severity: input.severity,
+    })
+    .returning();
+
+  if (!row) throw new Error("Failed to insert inspection record");
+
+  const inspection = rowToInspection(row);
+
+  if (isUrgentDefect(inspection)) {
+    const dispatched = await dispatchInspectionAlert({
       inspectionId: inspection.id,
       deviceId: inspection.deviceId,
       surfaceType: inspection.surfaceType,
       defectType: inspection.defectType,
       severity: inspection.severity,
-    },
-    `URGENT ALERT: ${inspection.severity.toUpperCase()} severity "${inspection.defectType}" detected on device ${inspection.deviceId} — immediate review required`,
-  );
-}
+      timestamp: inspection.timestamp,
+    });
 
-export function createInspection(input: CreateInspectionInput): Inspection {
-  const now = new Date().toISOString();
-
-  const inspection: Inspection = {
-    id: randomUUID(),
-    deviceId: input.deviceId,
-    surfaceType: input.surfaceType,
-    defectType: input.defectType,
-    severity: input.severity,
-    status: "pending_review",
-    timestamp: now,
-  };
-
-  store.set(inspection.id, inspection);
-
-  if (isUrgentDefect(inspection)) {
-    emitUrgentAlert(inspection);
+    if (!dispatched) {
+      logger.warn(
+        {
+          alert: "URGENT_DEFECT_DETECTED",
+          inspectionId: inspection.id,
+          deviceId: inspection.deviceId,
+          surfaceType: inspection.surfaceType,
+          defectType: inspection.defectType,
+          severity: inspection.severity,
+        },
+        `URGENT ALERT: ${inspection.severity.toUpperCase()} severity "${inspection.defectType}" on device ${inspection.deviceId} — immediate review required`,
+      );
+    }
   }
 
   return inspection;
 }
 
-export function getInspection(id: string): Inspection {
-  const inspection = store.get(id);
-  if (!inspection) {
-    throw new NotFoundError(`Inspection '${id}'`);
-  }
-  return inspection;
+export async function getInspection(id: string): Promise<Inspection> {
+  const [row] = await db
+    .select()
+    .from(inspectionsTable)
+    .where(eq(inspectionsTable.id, id))
+    .limit(1);
+
+  if (!row) throw new NotFoundError(`Inspection '${id}'`);
+  return rowToInspection(row);
 }
 
-export function listInspections(filters: ListInspectionsQuery = {}): Inspection[] {
-  let results = Array.from(store.values());
+export async function listInspections(
+  filters: ListInspectionsQuery = {},
+): Promise<Inspection[]> {
+  const conditions = [];
 
   if (filters.status !== undefined) {
-    results = results.filter((i) => i.status === filters.status);
+    conditions.push(eq(inspectionsTable.status, filters.status));
   }
   if (filters.severity !== undefined) {
-    results = results.filter((i) => i.severity === filters.severity);
+    conditions.push(eq(inspectionsTable.severity, filters.severity));
   }
   if (filters.deviceId !== undefined) {
-    results = results.filter((i) => i.deviceId === filters.deviceId);
+    conditions.push(eq(inspectionsTable.deviceId, filters.deviceId));
   }
 
-  return results.sort(
-    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
-  );
+  const rows = await db
+    .select()
+    .from(inspectionsTable)
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .orderBy(desc(inspectionsTable.timestamp));
+
+  return rows.map(rowToInspection);
 }
 
-export function updateInspectionStatus(
+export async function updateInspectionStatus(
   id: string,
   input: UpdateInspectionStatusInput,
-): Inspection {
-  const existing = getInspection(id);
+): Promise<Inspection> {
+  const existing = await getInspection(id);
 
-  const updated: Inspection = { ...existing, status: input.status };
-  store.set(id, updated);
+  const [updated] = await db
+    .update(inspectionsTable)
+    .set({ status: input.status })
+    .where(eq(inspectionsTable.id, id))
+    .returning();
+
+  if (!updated) throw new Error("Failed to update inspection status");
 
   logger.info(
-    { inspectionId: id, previousStatus: existing.status, newStatus: input.status },
+    {
+      inspectionId: id,
+      previousStatus: existing.status,
+      newStatus: input.status,
+    },
     "Inspection status updated",
   );
 
-  return updated;
+  return rowToInspection(updated);
 }
 
-export function getInspectionStats(): {
+export async function getInspectionStats(): Promise<{
   total: number;
   byStatus: Record<string, number>;
   bySeverity: Record<string, number>;
   urgentPending: number;
-} {
-  const all = Array.from(store.values());
+}> {
+  const rows = await db.select().from(inspectionsTable);
 
   const byStatus: Record<string, number> = {};
   const bySeverity: Record<string, number> = {};
   let urgentPending = 0;
 
-  for (const inspection of all) {
-    byStatus[inspection.status] = (byStatus[inspection.status] ?? 0) + 1;
-    bySeverity[inspection.severity] = (bySeverity[inspection.severity] ?? 0) + 1;
+  for (const row of rows) {
+    byStatus[row.status] = (byStatus[row.status] ?? 0) + 1;
+    bySeverity[row.severity] = (bySeverity[row.severity] ?? 0) + 1;
 
     if (
-      inspection.status === "pending_review" &&
-      isUrgentDefect(inspection)
+      row.status === "pending_review" &&
+      isUrgentDefect({ defectType: row.defectType, severity: row.severity })
     ) {
       urgentPending++;
     }
   }
 
-  return { total: all.length, byStatus, bySeverity, urgentPending };
+  return { total: rows.length, byStatus, bySeverity, urgentPending };
 }

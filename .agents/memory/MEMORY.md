@@ -1,0 +1,2 @@
+- [BullMQ ioredis isolation](bullmq-ioredis.md) — never pass an ioredis instance to BullMQ; always pass parsed connection options to avoid version conflicts.
+- [Express 5 req.query readonly](express5-query.md) — req.query is a read-only getter in Express 5; use Object.assign to mutate it in middleware.

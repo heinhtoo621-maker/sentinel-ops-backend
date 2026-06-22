@@ -12,39 +12,39 @@ import {
   getInspectionStats,
 } from "../services/inspection.service";
 
-export function handleCreateInspection(
+export async function handleCreateInspection(
   req: Request<object, object, CreateInspectionInput>,
   res: Response,
   next: NextFunction,
-): void {
+): Promise<void> {
   try {
-    const inspection = createInspection(req.body);
+    const inspection = await createInspection(req.body);
     res.status(201).json({ success: true, data: inspection });
   } catch (err) {
     next(err);
   }
 }
 
-export function handleGetInspection(
+export async function handleGetInspection(
   req: Request<{ id: string }>,
   res: Response,
   next: NextFunction,
-): void {
+): Promise<void> {
   try {
-    const inspection = getInspection(req.params.id);
+    const inspection = await getInspection(req.params.id);
     res.status(200).json({ success: true, data: inspection });
   } catch (err) {
     next(err);
   }
 }
 
-export function handleListInspections(
+export async function handleListInspections(
   req: Request<object, object, object, ListInspectionsQuery>,
   res: Response,
   next: NextFunction,
-): void {
+): Promise<void> {
   try {
-    const inspections = listInspections(req.query);
+    const inspections = await listInspections(req.query);
     res.status(200).json({
       success: true,
       data: inspections,
@@ -55,26 +55,26 @@ export function handleListInspections(
   }
 }
 
-export function handleUpdateInspectionStatus(
+export async function handleUpdateInspectionStatus(
   req: Request<{ id: string }, object, UpdateInspectionStatusInput>,
   res: Response,
   next: NextFunction,
-): void {
+): Promise<void> {
   try {
-    const updated = updateInspectionStatus(req.params.id, req.body);
+    const updated = await updateInspectionStatus(req.params.id, req.body);
     res.status(200).json({ success: true, data: updated });
   } catch (err) {
     next(err);
   }
 }
 
-export function handleGetInspectionStats(
+export async function handleGetInspectionStats(
   _req: Request,
   res: Response,
   next: NextFunction,
-): void {
+): Promise<void> {
   try {
-    const stats = getInspectionStats();
+    const stats = await getInspectionStats();
     res.status(200).json({ success: true, data: stats });
   } catch (err) {
     next(err);
