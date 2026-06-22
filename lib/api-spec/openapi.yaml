@@ -3,19 +3,21 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: SentinelOps — Industrial Inspection API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: inspections
+    description: Industrial inspection management
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
-      summary: Health check
+      summary: Health check (legacy)
       description: Returns server health status
       responses:
         "200":
@@ -24,6 +26,169 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /health:
+    get:
+      operationId: getSystemHealth
+      tags: [health]
+      summary: Detailed system health
+      responses:
+        "200":
+          description: System health details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemHealthResponse"
+
+  /health/live:
+    get:
+      operationId: livenessProbe
+      tags: [health]
+      summary: Kubernetes liveness probe
+      responses:
+        "200":
+          description: Process is alive
+
+  /health/ready:
+    get:
+      operationId: readinessProbe
+      tags: [health]
+      summary: Kubernetes readiness probe
+      responses:
+        "200":
+          description: Service is ready
+
+  /inspections:
+    get:
+      operationId: listInspections
+      tags: [inspections]
+      summary: List inspections
+      description: Returns all inspections, optionally filtered by status, severity, or deviceId
+      parameters:
+        - in: query
+          name: status
+          schema:
+            $ref: "#/components/schemas/InspectionStatus"
+        - in: query
+          name: severity
+          schema:
+            $ref: "#/components/schemas/Severity"
+        - in: query
+          name: deviceId
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of inspections
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectionListResponse"
+    post:
+      operationId: createInspection
+      tags: [inspections]
+      summary: Create a new inspection
+      description: >
+        Records a new industrial inspection. Automatically emits an urgent alert
+        if defectType is not 'none' and severity is 'high' or 'critical'.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInspectionBody"
+      responses:
+        "201":
+          description: Inspection created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectionResponse"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /inspections/stats:
+    get:
+      operationId: getInspectionStats
+      tags: [inspections]
+      summary: Inspection statistics
+      description: Aggregate counts by status, severity, and urgent-pending count
+      responses:
+        "200":
+          description: Inspection statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectionStatsResponse"
+
+  /inspections/{id}:
+    get:
+      operationId: getInspection
+      tags: [inspections]
+      summary: Get a single inspection by ID
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Inspection found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectionResponse"
+        "404":
+          description: Inspection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /inspections/{id}/status:
+    patch:
+      operationId: updateInspectionStatus
+      tags: [inspections]
+      summary: Update inspection status
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateInspectionStatusBody"
+      responses:
+        "200":
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectionResponse"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Inspection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +199,194 @@ components:
       required:
         - status
 
+    SystemHealthResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            status:
+              type: string
+              enum: [ok, degraded, down]
+            uptime:
+              type: number
+            timestamp:
+              type: string
+              format: date-time
+            app:
+              type: object
+              properties:
+                name:
+                  type: string
+                version:
+                  type: string
+                environment:
+                  type: string
+            system:
+              type: object
+              properties:
+                memoryUsageMb:
+                  type: number
+                platform:
+                  type: string
+                nodeVersion:
+                  type: string
+
+    SurfaceType:
+      type: string
+      enum:
+        - steel_weld
+        - concrete_slab
+        - composite_panel
+        - aluminum_frame
+        - polymer_coating
+
+    DefectType:
+      type: string
+      enum:
+        - crack
+        - porosity
+        - delamination
+        - corrosion
+        - inclusion
+        - none
+
+    Severity:
+      type: string
+      enum:
+        - low
+        - medium
+        - high
+        - critical
+
+    InspectionStatus:
+      type: string
+      enum:
+        - pending_review
+        - resolved
+
+    Inspection:
+      type: object
+      required:
+        - id
+        - deviceId
+        - surfaceType
+        - defectType
+        - severity
+        - status
+        - timestamp
+      properties:
+        id:
+          type: string
+          format: uuid
+        deviceId:
+          type: string
+        surfaceType:
+          $ref: "#/components/schemas/SurfaceType"
+        defectType:
+          $ref: "#/components/schemas/DefectType"
+        severity:
+          $ref: "#/components/schemas/Severity"
+        status:
+          $ref: "#/components/schemas/InspectionStatus"
+        timestamp:
+          type: string
+          format: date-time
+
+    CreateInspectionBody:
+      type: object
+      required:
+        - deviceId
+        - surfaceType
+        - defectType
+        - severity
+      properties:
+        deviceId:
+          type: string
+          minLength: 1
+        surfaceType:
+          $ref: "#/components/schemas/SurfaceType"
+        defectType:
+          $ref: "#/components/schemas/DefectType"
+        severity:
+          $ref: "#/components/schemas/Severity"
+
+    UpdateInspectionStatusBody:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          $ref: "#/components/schemas/InspectionStatus"
+
+    InspectionResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          $ref: "#/components/schemas/Inspection"
+
+    InspectionListResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Inspection"
+        meta:
+          type: object
+          properties:
+            count:
+              type: number
+
+    InspectionStatsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            total:
+              type: number
+            byStatus:
+              type: object
+              additionalProperties:
+                type: number
+            bySeverity:
+              type: object
+              additionalProperties:
+                type: number
+            urgentPending:
+              type: number
+
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: object
+          required:
+            - code
+            - message
+            - statusCode
+            - timestamp
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            statusCode:
+              type: number
+            timestamp:
+              type: string
+              format: date-time
+            path:
+              type: string
